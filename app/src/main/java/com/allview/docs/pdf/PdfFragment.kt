@@ -20,9 +20,12 @@ import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import com.allview.docs.BookmarkTarget
+import com.allview.docs.Bookmarks
 import com.allview.docs.DocViewModel
 import com.allview.docs.R
 import com.allview.docs.ViewerHost
+import com.allview.docs.ui.askPassword
 import com.allview.docs.ui.dp
 import com.allview.docs.ui.prefs
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -30,7 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class PdfFragment : Fragment(), MenuProvider {
+class PdfFragment : Fragment(), MenuProvider, BookmarkTarget {
     private val vm: DocViewModel by activityViewModels()
     private var pdfView: PdfView? = null
     private lateinit var progress: View
@@ -67,18 +70,29 @@ class PdfFragment : Fragment(), MenuProvider {
         if (existing != null) {
             progress.visibility = View.GONE
             pv.setEngine(existing, vm.pdfPage)
+            (activity as? ViewerHost)?.onDocumentReady()
             return
         }
+        openEngine(null)
+    }
+
+    private fun openEngine(password: String?) {
         val src = vm.source ?: return
+        progress.visibility = View.VISIBLE
         viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val engine = withContext(Dispatchers.IO) { PdfEngine.open(src.openSeekable()) }
+                val engine = withContext(Dispatchers.IO) { PdfEngine.open(src.openSeekable(), password) }
                 vm.pdf = engine
                 progress.visibility = View.GONE
                 pdfView?.setEngine(engine, vm.pdfPage)
-            } catch (e: SecurityException) {
+                (activity as? ViewerHost)?.onDocumentReady()
+            } catch (e: PdfEngine.PasswordRequired) {
                 progress.visibility = View.GONE
-                showError("암호로 보호된 PDF 는 열 수 없습니다.")
+                requireContext().askPassword(src.name, e.wrong, onOk = { openEngine(it) },
+                    onCancel = { showError("암호로 보호된 PDF 입니다.\n비밀번호를 입력해야 열 수 있습니다.") })
+            } catch (e: PdfEngine.PasswordUnsupported) {
+                progress.visibility = View.GONE
+                showError(e.message ?: "")
             } catch (e: Exception) {
                 progress.visibility = View.GONE
                 showError("PDF 를 열 수 없습니다.\n${e.message ?: e.javaClass.simpleName}")
@@ -90,6 +104,19 @@ class PdfFragment : Fragment(), MenuProvider {
         pdfView?.let { vm.pdfPage = it.currentPage(); it.release() }
         pdfView = null
         super.onDestroyView()
+    }
+
+    override fun currentMark(): Bookmarks.Mark? {
+        val pv = pdfView ?: return null
+        if (pv.pageCount == 0) return null
+        val p = pv.currentPage()
+        return Bookmarks.Mark(p.toDouble(), "${p + 1} / ${pv.pageCount} 페이지", System.currentTimeMillis())
+    }
+
+    override fun goToMark(mark: Bookmarks.Mark) {
+        val p = mark.pos.toInt()
+        vm.pdfPage = p
+        pdfView?.goToPage(p)
     }
 
     private fun showError(msg: String) {

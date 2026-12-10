@@ -11,8 +11,8 @@ android {
         applicationId = "com.allview.docs"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
     }
 
     buildTypes {
@@ -23,6 +23,9 @@ android {
             // 배포 전에는 본인 키스토어로 교체하세요. (설치 테스트 편의를 위해 디버그 키 사용)
             signingConfig = signingConfigs.getByName("debug")
         }
+    }
+    buildFeatures {
+        buildConfig = true
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

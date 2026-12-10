@@ -41,6 +41,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.os.bundleOf
 import androidx.core.text.PrecomputedTextCompat
 import androidx.core.view.MenuProvider
+import androidx.core.view.doOnLayout
 import androidx.core.widget.TextViewCompat
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
@@ -48,6 +49,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.allview.docs.BookmarkTarget
+import com.allview.docs.Bookmarks
 import com.allview.docs.DocViewModel
 import com.allview.docs.R
 import com.allview.docs.RecentFiles
@@ -90,7 +93,7 @@ import kotlin.concurrent.thread
  * - 청크 디코딩 + 마크다운 렌더 + 텍스트 측정(PrecomputedText)을 백그라운드에서 수행
  * - 스크롤 방향으로 다음 청크를 미리 렌더(prefetch)
  */
-class TextEditorFragment : Fragment(), MenuProvider {
+class TextEditorFragment : Fragment(), MenuProvider, BookmarkTarget {
 
     companion object {
         fun newInstance(kind: TextKind, startEdit: Boolean) = TextEditorFragment().apply {
@@ -161,6 +164,10 @@ class TextEditorFragment : Fragment(), MenuProvider {
     private var highlight: TextDocument.Match? = null
     private var searchQuery: String = ""
     private var pendingReveal: Pair<Int, Int>? = null // chunk, char offset
+    /** 대상 줄을 화면 맨 위에 둘지 (책갈피) 아니면 1/3 지점에 둘지 (검색·이동) */
+    private var revealAtTop = false
+    /** 0 이상이면 offset 대신 렌더된 텍스트 길이 대비 비율로 위치 지정 (마크다운 미리보기) */
+    private var revealFraction = -1f
     private var searchJob: Job? = null
     private var applyingHistory = false
 
@@ -295,6 +302,7 @@ class TextEditorFragment : Fragment(), MenuProvider {
         lm.scrollToPositionWithOffset(vm.textScrollPos.coerceAtMost(adapter.itemCount - 1).coerceAtLeast(0), vm.textScrollOffset)
         applyMode()
         updateStatus()
+        host?.onDocumentReady()
     }
 
     private fun showError(msg: String) {
@@ -579,7 +587,8 @@ class TextEditorFragment : Fragment(), MenuProvider {
             wv.webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                     val u = request.url
-                    if (u.host != "doc.local") return null
+                    // 문서 미리보기는 오프라인: 외부 리소스(이미지·스크립트·추적기 등) 요청 차단
+                    if (u.host != "doc.local") return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), "".byteInputStream())
                     if (u.path == "/index.html") {
                         val doc = vm.textDoc ?: return null
                         val pin = PipedInputStream(1 shl 16)
@@ -692,8 +701,13 @@ class TextEditorFragment : Fragment(), MenuProvider {
     }
 
     /** 청크로 스크롤한 뒤, 렌더가 끝나면 해당 문자 위치가 화면 1/3 지점에 오도록 보정 */
-    private fun revealChunk(chunk: Int, offset: Int) {
+    private fun revealChunk(chunk: Int, offset: Int, atTop: Boolean = false, fraction: Float = -1f) {
+        revealAtTop = atTop
+        revealFraction = fraction
         pendingReveal = chunk to offset
+        // 다른 청크의 TextView 가 포커스를 쥐고 있으면 대화상자가 닫힐 때 RecyclerView 가
+        // 그 항목으로 되돌아 스크롤해 버리므로 먼저 포커스를 놓는다
+        recycler.findFocus()?.takeIf { it !== searchInput && it !== replaceInput }?.clearFocus()
         lm.scrollToPositionWithOffset(chunk, 0)
         recycler.post {
             val h = recycler.findViewHolderForAdapterPosition(chunk)
@@ -706,15 +720,22 @@ class TextEditorFragment : Fragment(), MenuProvider {
         }
     }
 
-    private fun revealInView(tv: TextView, chunk: Int, offset: Int) {
+    private fun revealInView(tv: TextView, chunk: Int, offset: Int, afterLayout: Boolean = false) {
         if (pendingReveal?.first != chunk) return
         val layout = tv.layout
-        if (layout == null) { tv.post { revealInView(tv, chunk, offset) }; return }
+        // 텍스트가 막 바뀐 직후엔 항목 높이가 아직 추정치(자리 표시)라 스크롤 양이 틀어진다.
+        // 레이아웃이 끝난 뒤(레이아웃 중에는 scrollBy 가 무시되므로 post) 다시 계산한다.
+        if (layout == null || (!afterLayout && (tv.isLayoutRequested || !tv.isLaidOut))) {
+            tv.doOnLayout { tv.post { revealInView(tv, chunk, offset, afterLayout = true) } }
+            return
+        }
         pendingReveal = null
-        val o = offset.coerceIn(0, tv.text.length)
+        val atTop = revealAtTop
+        val o = (if (revealFraction >= 0f) (revealFraction * tv.text.length).toInt() else offset).coerceIn(0, tv.text.length)
+        revealAtTop = false; revealFraction = -1f
         val y = layout.getLineTop(layout.getLineForOffset(o)) + tv.top + tv.paddingTop
-        recycler.scrollBy(0, y - recycler.height / 3)
-        if (tv is EditText && mode == Mode.EDIT) {
+        recycler.scrollBy(0, if (atTop) y else y - recycler.height / 3)
+        if (tv is EditText && mode == Mode.EDIT && !atTop) {
             val hl = highlight
             if (hl != null && hl.chunk == chunk && hl.end <= tv.length()) tv.setSelection(hl.start, hl.end) else tv.setSelection(o)
             tv.requestFocus()
@@ -923,17 +944,59 @@ class TextEditorFragment : Fragment(), MenuProvider {
             .setView(box)
             .setPositiveButton("이동") { _, _ ->
                 val line = (input.text.toString().toIntOrNull() ?: return@setPositiveButton).coerceIn(1, total) - 1
-                if (mode == Mode.PREVIEW && kind == TextKind.HTML) setMode(Mode.VIEW)
-                val c = doc.chunkOfLine(line)
-                val text = doc.getText(c)
-                var off = 0
-                var k = line - doc.firstLineOf(c)
-                while (k > 0 && off >= 0) { off = text.indexOf('\n', off).let { if (it < 0) -1 else it + 1 }; k-- }
-                revealChunk(c, off.coerceAtLeast(0))
+                goToLine(line, atTop = false)
             }
             .setNegativeButton("취소", null)
             .show()
     }
+
+    /** 0 기반 줄 번호로 이동 */
+    private fun goToLine(line0: Int, atTop: Boolean) {
+        val doc = vm.textDoc ?: return
+        val line = line0.coerceIn(0, doc.totalLines() - 1)
+        if (mode == Mode.PREVIEW && kind == TextKind.HTML) setMode(Mode.VIEW)
+        val c = doc.chunkOfLine(line)
+        val k = line - doc.firstLineOf(c)
+        if (mode == Mode.PREVIEW) {
+            // 렌더된 마크다운은 원문과 글자 위치가 다르므로 청크 내 줄 비율로 근사
+            val lines = (doc.firstLineOf(c + 1) - doc.firstLineOf(c)).coerceAtLeast(1)
+            revealChunk(c, 0, atTop, (k.toFloat() / lines).coerceIn(0f, 1f))
+            return
+        }
+        val text = doc.getText(c)
+        var off = 0
+        var n = k
+        while (n > 0 && off >= 0) { off = text.indexOf('\n', off).let { if (it < 0) -1 else it + 1 }; n-- }
+        revealChunk(c, off.coerceAtLeast(0), atTop)
+    }
+
+    // ───────────────────────── 책갈피 ─────────────────────────
+
+    override fun currentMark(): Bookmarks.Mark? {
+        val doc = vm.textDoc ?: return null
+        if (!this::lm.isInitialized || web?.isShown == true) return null // HTML 미리보기에서는 줄 위치를 알 수 없음
+        val first = lm.findFirstVisibleItemPosition()
+        if (first < 0) return null
+        val tv: TextView? = when (val h = recycler.findViewHolderForAdapterPosition(first)) {
+            is TextHolder -> h.tv
+            is EditHolder -> h.et
+            else -> null
+        }
+        var inChunk = 0
+        val layout = tv?.layout
+        if (tv != null && layout != null && tv.text.isNotEmpty()) {
+            val off = layout.getLineStart(layout.getLineForVertical((-tv.top - tv.paddingTop).coerceAtLeast(0)))
+            inChunk = if (mode == Mode.PREVIEW) {
+                val lines = doc.firstLineOf(first + 1) - doc.firstLineOf(first)
+                (off.toDouble() / tv.text.length * lines).toInt()
+            } else TextDocument.countNl(tv.text.subSequence(0, off).toString())
+        }
+        val line = doc.firstLineOf(first) + inChunk
+        val total = doc.totalLines()
+        return Bookmarks.Mark(line.toDouble(), "줄 ${"%,d".format(line + 1)} / ${"%,d".format(total)}", System.currentTimeMillis())
+    }
+
+    override fun goToMark(mark: Bookmarks.Mark) = goToLine(mark.pos.toInt(), atTop = true)
 
     private fun chooseEncoding() {
         val doc = vm.textDoc ?: return

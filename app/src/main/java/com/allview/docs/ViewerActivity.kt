@@ -3,7 +3,13 @@ package com.allview.docs
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.text.format.DateUtils
+import android.view.Menu
+import android.view.MenuInflater
+import android.view.MenuItem
 import android.view.View
+import android.widget.AdapterView
+import androidx.core.view.MenuProvider
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
@@ -20,12 +26,14 @@ import com.allview.docs.text.TextEditorFragment
 import com.allview.docs.text.TextKind
 import com.allview.docs.ui.visible
 import com.allview.docs.web.OfficeFragment
+import com.allview.docs.ui.toast
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class ViewerActivity : AppCompatActivity(), ViewerHost {
+class ViewerActivity : AppCompatActivity(), ViewerHost, MenuProvider {
 
     private val vm: DocViewModel by viewModels()
     private lateinit var toolbar: Toolbar
@@ -48,6 +56,8 @@ class ViewerActivity : AppCompatActivity(), ViewerHost {
             v.setPadding(bars.left, if (fullscreen) 0 else bars.top, bars.right, maxOf(if (fullscreen) 0 else bars.bottom, ime.bottom))
             insets
         }
+
+        addMenuProvider(this, this)
 
         val uri: Uri = intent.data ?: run { finish(); return }
         val src = vm.source ?: DocSource(this, uri).also { vm.source = it }
@@ -90,6 +100,80 @@ class ViewerActivity : AppCompatActivity(), ViewerHost {
         supportFragmentManager.beginTransaction().replace(R.id.content, f).commit()
     }
 
+    // ───────────────────────── 책갈피 / 읽은 위치 ─────────────────────────
+
+    private val target get() = supportFragmentManager.findFragmentById(R.id.content) as? BookmarkTarget
+
+    override fun onPause() {
+        super.onPause()
+        saveLastPosition()
+    }
+
+    private fun saveLastPosition() {
+        val src = vm.source ?: return
+        if (!vm.positionRestored) return // 아직 복원 전이면 이전 기록을 덮어쓰지 않음
+        val m = target?.currentMark() ?: return
+        Bookmarks.setLast(this, src.uri, m)
+    }
+
+    override fun onDocumentReady() {
+        if (vm.positionRestored) return
+        vm.positionRestored = true
+        val src = vm.source ?: return
+        val last = Bookmarks.last(this, src.uri) ?: return
+        if (last.pos <= 0.0) return
+        val t = target ?: return
+        t.goToMark(last)
+        Snackbar.make(findViewById(R.id.content), "마지막으로 읽은 위치 · ${last.label}", Snackbar.LENGTH_LONG)
+            .setAction("처음부터") { t.goToMark(Bookmarks.Mark(0.0, "", 0)) }
+            .show()
+    }
+
+    override fun onCreateMenu(menu: Menu, menuInflater: MenuInflater) {
+        menu.add(0, MENU_BOOKMARKS, 0, "책갈피").setIcon(R.drawable.ic_bookmark)
+            .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+    }
+
+    override fun onMenuItemSelected(item: MenuItem): Boolean {
+        if (item.itemId != MENU_BOOKMARKS) return false
+        showBookmarks()
+        return true
+    }
+
+    private fun showBookmarks() {
+        val src = vm.source ?: return
+        val t = target
+        val marks = Bookmarks.get(this, src.uri).marks
+        val b = MaterialAlertDialogBuilder(this)
+            .setTitle("책갈피")
+            .setPositiveButton("현재 위치 추가") { _, _ ->
+                val m = t?.currentMark()
+                if (m == null) toast("문서가 아직 준비되지 않았습니다")
+                else { Bookmarks.add(this, src.uri, m); toast("책갈피 추가 · ${m.label}") }
+            }
+            .setNegativeButton("닫기", null)
+        if (marks.isEmpty()) {
+            b.setMessage("저장된 책갈피가 없습니다.\n'현재 위치 추가'를 눌러 지금 읽는 곳을 저장하세요.")
+        } else {
+            val labels = marks.map { "${it.label}\n${DateUtils.getRelativeTimeSpanString(it.time)}" }.toTypedArray()
+            b.setItems(labels) { _, which -> t?.goToMark(marks[which]) }
+        }
+        val d = b.create()
+        d.setOnShowListener {
+            // 길게 누르면 삭제
+            d.listView?.onItemLongClickListener = AdapterView.OnItemLongClickListener { _, _, pos, _ ->
+                val m = marks[pos]
+                MaterialAlertDialogBuilder(this)
+                    .setMessage("'${m.label}' 책갈피를 삭제할까요?")
+                    .setPositiveButton("삭제") { _, _ -> Bookmarks.remove(this, src.uri, m); d.dismiss(); showBookmarks() }
+                    .setNegativeButton("취소", null)
+                    .show()
+                true
+            }
+        }
+        d.show()
+    }
+
     override fun setSubtitle(text: CharSequence?) {
         toolbar.subtitle = text
     }
@@ -110,5 +194,9 @@ class ViewerActivity : AppCompatActivity(), ViewerHost {
             c.hide(WindowInsetsCompat.Type.systemBars())
         } else c.show(WindowInsetsCompat.Type.systemBars())
         ViewCompat.requestApplyInsets(root)
+    }
+
+    companion object {
+        private const val MENU_BOOKMARKS = 900
     }
 }

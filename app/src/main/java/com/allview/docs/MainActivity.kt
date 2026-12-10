@@ -20,6 +20,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.allview.docs.ui.dp
+import com.allview.docs.update.Updater
 import com.allview.docs.ui.formatSize
 import com.allview.docs.ui.toast
 import com.allview.docs.ui.visible
@@ -33,6 +34,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var list: RecyclerView
     private lateinit var empty: View
     private var items: List<RecentFiles.Item> = emptyList()
+    private var progress: Map<Uri, String> = emptyMap()
 
     private val openDoc = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) open(uri, persist = true, edit = false)
@@ -64,15 +66,41 @@ class MainActivity : AppCompatActivity() {
             RecentFiles.clear(this); refresh()
         }
         cleanCaches()
+        setupMenu()
+        Updater.autoCheck(this)
+    }
+
+    private fun setupMenu() {
+        val tb = findViewById<com.google.android.material.appbar.MaterialToolbar>(R.id.toolbar)
+        val m = tb.menu
+        m.add(0, 1, 1, "업데이트 확인")
+        m.add(0, 2, 2, "자동 업데이트 확인").setCheckable(true).isChecked = Updater.isAutoEnabled(this)
+        m.add(0, 3, 3, "앱 정보")
+        tb.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> Updater.check(this, manual = true)
+                2 -> { val on = !item.isChecked; item.isChecked = on; Updater.setAutoEnabled(this, on) }
+                3 -> MaterialAlertDialogBuilder(this)
+                    .setTitle(getString(R.string.app_name))
+                    .setMessage("버전 ${BuildConfig.VERSION_NAME}\n\nPDF · 한글 · 워드 · 파워포인트 · 마크다운 · TXT · HTML 뷰어/에디터")
+                    .setPositiveButton("확인", null)
+                    .setNeutralButton("릴리스 페이지") { _, _ -> Updater.openReleasePage(this) }
+                    .show()
+                else -> return@setOnMenuItemClickListener false
+            }
+            true
+        }
     }
 
     override fun onResume() {
         super.onResume()
         refresh()
+        Updater.resumePendingInstall(this)
     }
 
     private fun refresh() {
         items = RecentFiles.list(this)
+        progress = items.mapNotNull { i -> Bookmarks.last(this, i.uri)?.takeIf { it.pos > 0 }?.let { i.uri to it.label } }.toMap()
         @Suppress("NotifyDataSetChanged")
         list.adapter?.notifyDataSetChanged()
         empty.visible(items.isEmpty())
@@ -116,6 +144,8 @@ class MainActivity : AppCompatActivity() {
             for (d in listOf("textwork", "imported")) {
                 File(cacheDir, d).listFiles()?.forEach { if (it.lastModified() < cutoff) it.deleteRecursively() }
             }
+            // 비정상 종료로 남은 암호 문서 복호화 결과
+            com.allview.docs.office.OfficeConverter.sweepStaleTemp(this@MainActivity)
         }
     }
 
@@ -161,7 +191,8 @@ class MainActivity : AppCompatActivity() {
                 setColor(it.type.badgeColor)
             }
             h.name.text = it.name
-            h.sub.text = "${formatSize(it.size)} · ${DateUtils.getRelativeTimeSpanString(it.time)}"
+            val read = progress[it.uri]
+            h.sub.text = "${formatSize(it.size)} · ${DateUtils.getRelativeTimeSpanString(it.time)}" + (if (read != null) "\n읽은 위치: $read" else "")
             h.itemView.setOnClickListener { _ -> open(it.uri, persist = false, edit = false) }
             h.itemView.setOnLongClickListener { _ ->
                 MaterialAlertDialogBuilder(this@MainActivity)

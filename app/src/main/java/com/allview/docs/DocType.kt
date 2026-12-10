@@ -75,6 +75,8 @@ enum class DocType(val label: String, val badgeColor: Int) {
                         cfb.entry("FileHeader") != null -> HWP
                         cfb.entry("WordDocument") != null -> DOC
                         cfb.entry("PowerPoint Document") != null -> PPT
+                        // 암호화된 DOCX/PPTX: 실제 종류는 복호화 후에 판별
+                        cfb.entry("EncryptedPackage") != null -> DOCX
                         else -> UNKNOWN
                     }
                 } catch (e: Exception) {
