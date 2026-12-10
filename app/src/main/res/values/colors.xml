@@ -1,0 +1,12 @@
+<resources>
+    <color name="brand">#3D5AFE</color>
+    <color name="brand_dark">#8C9EFF</color>
+    <color name="surface_bg">#F6F7FB</color>
+    <color name="text_main">#1C1D21</color>
+    <color name="text_sub">#6B6F7A</color>
+    <color name="divider">#1F000000</color>
+    <color name="search_hit">#66FFD54F</color>
+    <color name="search_hit_current">#FFFF9800</color>
+    <color name="pdf_bg">#E4E6EB</color>
+    <color name="ic_launcher_bg">#3D5AFE</color>
+</resources>

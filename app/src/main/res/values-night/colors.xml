@@ -1,0 +1,8 @@
+<resources>
+    <color name="surface_bg">#121316</color>
+    <color name="text_main">#E6E7EB</color>
+    <color name="text_sub">#9EA2AD</color>
+    <color name="divider">#26FFFFFF</color>
+    <color name="search_hit">#66FFB300</color>
+    <color name="pdf_bg">#1A1B1F</color>
+</resources>
