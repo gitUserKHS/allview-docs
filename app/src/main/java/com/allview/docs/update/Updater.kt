@@ -82,8 +82,14 @@ object Updater {
     }
 
     private fun offer(activity: AppCompatActivity, r: Release) {
-        val notes = r.notes.lines().filter { it.isNotBlank() && !it.contains("Generated with") }
-            .joinToString("\n").take(1200)
+        // 릴리스 노트(마크다운)를 대화상자용 일반 텍스트로
+        val notes = r.notes.lines()
+            .filter { it.isNotBlank() && !it.contains("Generated with") && !it.trimStart().startsWith("## ") }
+            .joinToString("\n") { line ->
+                line.replace("**", "").replace("`", "")
+                    .replace(Regex("^###\\s*"), "\n")
+                    .replace(Regex("^(\\s*)- "), "$1• ")
+            }.trim().take(1200)
         MaterialAlertDialogBuilder(activity)
             .setTitle("새 버전 v${r.version}")
             .setMessage("현재 v${BuildConfig.VERSION_NAME} → v${r.version} (${formatSize(r.size)})\n\n$notes")
