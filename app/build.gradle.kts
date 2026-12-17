@@ -27,6 +27,9 @@ android {
     buildFeatures {
         buildConfig = true
     }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -60,4 +63,9 @@ dependencies {
     implementation("io.noties.markwon:ext-strikethrough:$markwon")
     implementation("io.noties.markwon:ext-tasklist:$markwon")
     implementation("io.noties.markwon:linkify:$markwon")
+    implementation("io.noties.markwon:ext-latex:$markwon")
+    implementation("io.noties.markwon:inline-parser:$markwon")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }

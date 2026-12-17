@@ -14,6 +14,7 @@ import android.text.Spanned
 import android.text.TextWatcher
 import android.text.method.LinkMovementMethod
 import android.text.style.BackgroundColorSpan
+import android.text.style.ReplacementSpan
 import android.util.LruCache
 import android.util.TypedValue
 import android.view.LayoutInflater
@@ -65,11 +66,7 @@ import com.allview.docs.ui.toast
 import com.allview.docs.ui.visible
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.noties.markwon.Markwon
-import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
-import io.noties.markwon.ext.tables.TablePlugin
 import io.noties.markwon.ext.tables.TableRowSpan
-import io.noties.markwon.ext.tasklist.TaskListPlugin
-import io.noties.markwon.linkify.LinkifyPlugin
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -331,25 +328,15 @@ class TextEditorFragment : Fragment(), MenuProvider, BookmarkTarget {
         val template = TextView(requireContext())
         styleTextView(template, mode == Mode.PREVIEW)
         params = TextViewCompat.getTextMetricsParams(template)
+        markwon = null // 수식 크기가 글자 크기를 따르도록 재생성
         renderGen++
         renderCache.evictAll()
     }
 
     private fun markwon(): Markwon {
         markwon?.let { return it }
-        val ctx = requireContext()
-        return Markwon.builder(ctx)
-            .usePlugin(StrikethroughPlugin.create())
-            .usePlugin(TablePlugin.create(ctx))
-            .usePlugin(TaskListPlugin.create(ctx))
-            .usePlugin(LinkifyPlugin.create())
-            .textSetter { textView, markdown, bufferType, onComplete ->
-                if (markdown is PrecomputedTextCompat) {
-                    try { TextViewCompat.setPrecomputedText(textView, markdown) } catch (_: Exception) { textView.text = markdown }
-                } else textView.setText(markdown, bufferType)
-                onComplete.run()
-            }
-            .build().also { markwon = it }
+        val textSizePx = textSizeSp * resources.displayMetrics.scaledDensity
+        return Markdown.create(requireContext(), textSizePx, textColor).also { markwon = it }
     }
 
     private fun estimateHeight(pos: Int): Int {
@@ -384,13 +371,16 @@ class TextEditorFragment : Fragment(), MenuProvider, BookmarkTarget {
         val job = viewLifecycleOwner.lifecycleScope.launch {
             val result = withContext(renderDispatcher) {
                 val text = doc.getText(pos)
-                var cs: CharSequence = md?.toMarkdown(text) ?: text
+                var cs: CharSequence = if (md != null) Markdown.render(md, text) else text
                 ensureActive()
                 if (showHits) cs = applyHighlights(cs, q, ic, if (md == null) hl else null)
-                // 표(TableRowSpan)는 열 너비를 안 뒤에 높이를 다시 계산하므로 사전 측정하면 행 높이가 틀어진다
-                val hasTable = md != null && cs is Spanned &&
-                    (cs as Spanned).getSpans(0, cs.length, TableRowSpan::class.java).isNotEmpty()
-                if (p != null && !hasTable && cs.length < 400_000) {
+                // 표(TableRowSpan)는 열 너비를 안 뒤에 높이를 다시 계산하고, 수식 등
+                // ReplacementSpan 은 비동기 drawable 로 크기가 바뀔 수 있어 사전 측정하면 높이가 틀어진다
+                val hasDynamicSpan = md != null && cs is Spanned && (
+                    (cs as Spanned).getSpans(0, cs.length, TableRowSpan::class.java).isNotEmpty() ||
+                        (cs as Spanned).getSpans(0, cs.length, ReplacementSpan::class.java).isNotEmpty()
+                    )
+                if (p != null && !hasDynamicSpan && cs.length < 400_000) {
                     try { cs = PrecomputedTextCompat.create(cs, p) } catch (_: Exception) {}
                 }
                 cs

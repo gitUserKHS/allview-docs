@@ -14,18 +14,21 @@ object RecentFiles {
     private const val MAX = 40
 
     fun list(ctx: Context): List<Item> {
-        val raw = ctx.prefs().getString(KEY, null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(raw)
-            (0 until arr.length()).mapNotNull { i ->
+        // 저장값 타입이 바뀌었거나 손상됐어도 최근 목록 화면에서 크래시하지 않는다
+        val raw = runCatching { ctx.prefs().getString(KEY, null) }.getOrNull() ?: return emptyList()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            runCatching {
                 val o = arr.getJSONObject(i)
+                val uri = Uri.parse(o.getString("u"))
+                if (uri.toString().isBlank()) return@runCatching null
                 Item(
-                    Uri.parse(o.getString("u")), o.optString("n"),
+                    uri, o.optString("n"),
                     runCatching { DocType.valueOf(o.optString("t")) }.getOrDefault(DocType.UNKNOWN),
                     o.optLong("s", -1), o.optLong("m")
                 )
-            }
-        } catch (_: Exception) { emptyList() }
+            }.getOrNull()
+        }
     }
 
     fun add(ctx: Context, src: DocSource, type: DocType) {

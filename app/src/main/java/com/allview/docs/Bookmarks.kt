@@ -25,15 +25,15 @@ object Bookmarks {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun get(ctx: Context, uri: Uri): Entry {
-        val raw = prefs(ctx).getString(uri.toString(), null) ?: return Entry(null, emptyList())
-        return try {
-            val o = JSONObject(raw)
-            val last = o.optJSONObject("last")?.let(::markOf)
-            val arr = o.optJSONArray("marks") ?: JSONArray()
-            Entry(last, (0 until arr.length()).map { markOf(arr.getJSONObject(it)) })
-        } catch (_: Exception) {
-            Entry(null, emptyList())
+        val raw = runCatching { prefs(ctx).getString(uri.toString(), null) }.getOrNull()
+            ?: return Entry(null, emptyList())
+        val o = runCatching { JSONObject(raw) }.getOrNull() ?: return Entry(null, emptyList())
+        val last = o.optJSONObject("last")?.let { runCatching { markOf(it) }.getOrNull() }
+        val arr = o.optJSONArray("marks") ?: JSONArray()
+        val marks = (0 until arr.length()).mapNotNull { i ->
+            runCatching { markOf(arr.getJSONObject(i)) }.getOrNull()
         }
+        return Entry(last, marks)
     }
 
     fun last(ctx: Context, uri: Uri): Mark? = get(ctx, uri).last

@@ -130,11 +130,17 @@ class MainActivity : AppCompatActivity() {
                 try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
             }
         }
-        startActivity(Intent(this, ViewerActivity::class.java).apply {
-            data = uri
-            putExtra("edit", edit)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        })
+        try {
+            startActivity(Intent(this, ViewerActivity::class.java).apply {
+                data = uri
+                putExtra("edit", edit)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            })
+        } catch (_: Exception) {
+            // 파일이 이동·삭제됐거나 URI 권한이 취소된 최근 항목
+            toast("파일을 열 수 없습니다. 목록에서 제거합니다")
+            if (!persist) { RecentFiles.remove(this, uri); refresh() }
+        }
     }
 
     /** 이전 실행에서 남은 임시 파일 정리 */
@@ -184,7 +190,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onBindViewHolder(h: Holder, position: Int) {
-            val it = items[position]
+            val it = items.getOrNull(position) ?: return
             h.badge.text = it.type.label
             h.badge.background = GradientDrawable().apply {
                 cornerRadius = h.itemView.context.dp(10).toFloat()

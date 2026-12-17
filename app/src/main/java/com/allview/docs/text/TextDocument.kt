@@ -326,6 +326,7 @@ class TextDocument private constructor(
         var start = 0
         var i = 0
         var inFence = false
+        var inMath = false
         val soft = if (md) MD_SOFT_CHARS else TARGET_CHARS
         val hard = if (md) MD_HARD_CHARS else HARD_CHARS
         while (i < len) {
@@ -346,9 +347,14 @@ class TextDocument private constructor(
                 if (k + 2 < lineEnd && (t[k] == '`' || t[k] == '~') && t[k + 1] == t[k] && t[k + 2] == t[k]) fence = true
                 while (k < lineEnd) { val ch = t[k]; if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') { blank = false; break }; k++ }
                 if (fence) inFence = !inFence
+                if (!inFence) {
+                    val trimmed = t.substring(i, lineEnd).trim()
+                    if (inMath) { if (trimmed.contains("$$")) inMath = false }
+                    else if (trimmed.startsWith("$$") && trimmed.indexOf("$$", 2) < 0) inMath = true
+                }
             }
             val size = lineEnd - start
-            if (size >= TARGET_CHARS && (!md || (blank && !inFence) || size >= soft)) {
+            if (size >= TARGET_CHARS && (!md || (blank && !inFence && !inMath) || (size >= soft && !inMath))) {
                 out.add(t.substring(start, lineEnd)); start = lineEnd
             }
             i = lineEnd
@@ -520,6 +526,11 @@ class TextDocument private constructor(
             var fenceRun = 0
             var fenceLine = false
             var inFence = false
+            var inMath = false
+            var dollarRun = 0
+            var lineDollarPairs = 0
+            var linePrefixDollars = 0
+            var linePrefixDone = false
             var expectTrail = false
             var prev = -1
             var bufPos = from
@@ -554,14 +565,33 @@ class TextDocument private constructor(
                     if (u == 0x0A) {
                         linesInChunk++
                         if (markdown && fenceLine) inFence = !inFence
+                        if (markdown && !inFence) {
+                            if (dollarRun >= 2) lineDollarPairs += dollarRun / 2
+                            // $$ 블록 안에서는 청크를 자르지 않는다 (닫는 줄 뒤에서는 허용)
+                            if (inMath) { if (lineDollarPairs >= 1) inMath = false }
+                            else if (linePrefixDollars >= 2 && lineDollarPairs == 1) inMath = true
+                        }
                         val next = abs + step
                         val size = next - chunkStart
-                        if (size >= target && (!markdown || size >= soft || (lineBlank && !inFence))) {
+                        if (size >= target && (!markdown || ((size >= soft || (lineBlank && !inFence)) && !inMath))) {
                             linesL.add(linesInChunk); startsL.add(next)
                             chunkStart = next; linesInChunk = 0
                         }
                         lineBlank = true; lead = true; fenceCh = 0; fenceRun = 0; fenceLine = false
+                        dollarRun = 0; lineDollarPairs = 0; linePrefixDollars = 0; linePrefixDone = false
                     } else if (markdown) {
+                        if (!inFence) {
+                            if (u == 0x24) dollarRun++
+                            else { if (dollarRun >= 2) lineDollarPairs += dollarRun / 2; dollarRun = 0 }
+                            if (!linePrefixDone) {
+                                when {
+                                    u == 0x20 || u == 0x09 || u == 0x0D -> {}
+                                    u == 0x24 && linePrefixDollars < 2 -> linePrefixDollars++
+                                    else -> linePrefixDone = true
+                                }
+                                if (linePrefixDollars >= 2) linePrefixDone = true
+                            }
+                        }
                         if (u != 0x20 && u != 0x09 && u != 0x0D) {
                             lineBlank = false
                             if (lead) {
